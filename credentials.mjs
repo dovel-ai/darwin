@@ -23,11 +23,28 @@ function fail(message) {
   process.exit(1)
 }
 
+// How long this step may wait, in all, for GitHub's API rate for Darwin's App to come back: the wait spends the
+// repository's Actions minutes, so the publish job waits at most 10 minutes and the others 3, and only for a reset
+// Darwin's answer names inside that window. Past it the step fails at once, saying until when (the run's outcome says
+// the same).
+const RATE_WAIT_MS = { publish: 10 * 60_000, run: 3 * 60_000, prepare: 3 * 60_000 }[purpose]
+let rateWaited = 0
+
 async function attempt(work, what) {
   for (let tries = 1; ; tries += 1) {
     try {
       return await work()
     } catch (error) {
+      const retryAt = Date.parse(error.retryAt ?? '')
+      if (Number.isFinite(retryAt)) {
+        const wait = Math.max(0, retryAt - Date.now()) + 5000
+        if (rateWaited + wait > RATE_WAIT_MS) fail(`${what}: ${error.message}`)
+        rateWaited += wait
+        console.log(`${error.message}: this step waits until then (${Math.ceil(wait / 1000)} s) and asks again.`)
+        await new Promise(resolve => setTimeout(resolve, wait))
+        tries -= 1
+        continue
+      }
       if (tries >= 4 || error.permanent) fail(`${what}: ${error.message}`)
       await new Promise(resolve => setTimeout(resolve, tries * 5000))
     }
@@ -59,7 +76,9 @@ const credentials = await attempt(async () => {
   const body = await response.json().catch(() => ({}))
   if (!response.ok) {
     // A refusal says why (problem details); only outages and rate limits are worth another try.
-    throw Object.assign(new Error(body.detail ?? body.title ?? `Darwin answered ${response.status}`), { permanent: response.status < 500 && response.status !== 429 })
+    // GitHub's API rate for Darwin's App used up: when it comes back (retryAt), which this step waits for when it is near.
+    throw Object.assign(new Error(body.detail ?? body.title ?? `Darwin answered ${response.status}`), { permanent: response.status < 500 && response.status !== 429,
+      ...(typeof body.retryAt === 'string' ? { retryAt: body.retryAt } : {}) })
   }
   return body
 }, 'Darwin did not issue this job\'s credentials')
@@ -131,6 +150,10 @@ const outputs = {
   'catch-up': ['true', 'auto', 'false'].includes(credentials.settings.catchUp) ? credentials.settings.catchUp : 'false',
   // Empty when neither says: the flow then keeps its own default.
   'flow-minutes': flowMinutes.length === 0 ? '' : String(Math.min(...flowMinutes)),
+  // The publish job's: 'true' when the installation's GitHub rate is at or below Darwin's background reserve, which the
+  // publisher's token spends too: it then leaves its CI-verdict sweep to Darwin Cloud's own CI verdicts. Anything else,
+  // another job, or an older Darwin: 'false'.
+  'github-rate-low': credentials.githubRate?.low === true ? 'true' : 'false',
 }
 // GITHUB_OUTPUT is read line by line: a value spanning lines would end early and could set other
 // outputs (and a secret spanning lines would be masked only in part, its other lines printed by the

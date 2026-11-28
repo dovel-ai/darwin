@@ -437,6 +437,8 @@ jobs:
           # Whether Darwin issued this run a dependency quarantine file (not secret): then the publisher checks every
           # change against it, as the memory step fetched it, and fails closed without it.
           DOVEL_QUARANTINE_ISSUED: ${{ steps.credentials.outputs.quarantine-url }}
+          # 'true' when the installation's GitHub rate, which this job's token spends, is at Darwin's background reserve.
+          DOVEL_GITHUB_RATE_LOW: ${{ steps.credentials.outputs.github-rate-low }}
         run: |
           set -uo pipefail
           handoff="$RUNNER_TEMP/dovel-handoff"
@@ -473,6 +475,9 @@ jobs:
           # Darwin checks Darwin's pull requests for it too (its "Darwin quarantine" check run, or its own record where its
           # App lacks checks: write): the sweep never readies one whose head has no such check run; Darwin's CI verdict does.
           [ -z "${DOVEL_QUARANTINE_ISSUED:-}" ] || options+=(--quarantine-check true)
+          # The installation's GitHub rate at Darwin's reserve: Darwin Cloud judges its pull requests' CI on their own events,
+          # so this run's sweep of them is left out, keeping the rate for the publication itself.
+          [ "${DOVEL_GITHUB_RATE_LOW:-false}" != true ] || options+=(--ci-verdict-sweep false)
           node --import ./packages/part-a/node_modules/tsx/dist/loader.mjs scripts/publish-dovel-proposals.mjs "$handoff/requests" \
             --owner "${GITHUB_REPOSITORY%%/*}" --name "${GITHUB_REPOSITORY#*/}" "${options[@]}" \
             --secrets-stdin <<<"$secrets" 2>&1 | tee "$published/publish.log"
