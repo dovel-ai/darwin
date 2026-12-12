@@ -7,7 +7,9 @@
 //   env: DARWIN_API, DARWIN_JOB_TIMEOUT_MINUTES (the run job's timeout), ACTIONS_ID_TOKEN_REQUEST_URL,
 //        ACTIONS_ID_TOKEN_REQUEST_TOKEN, GITHUB_OUTPUT
 
-import { appendFileSync } from 'node:fs'
+import { appendFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 const purpose = process.argv[2]
 if (!['prepare', 'run', 'publish'].includes(purpose)) fail('usage: credentials.mjs <prepare|run|publish>')
@@ -97,14 +99,39 @@ function workflowStates(value) {
   return kept.length === 0 ? '' : JSON.stringify(Object.fromEntries(kept))
 }
 
+// The engine's own cap on this run's model spend, in a file the flow step reads, never a step input: GitHub prints an
+// action's inputs and a step's environment in the job log, which anyone who can read the repository reads, and the cap
+// is Darwin's model spend figure (what the workspace has left of its model budget this period, at most the run's limit).
+// Absent from an older Darwin, or not a positive number: no file, and the engine keeps its default.
+function modelSpendCapFile(value) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return ''
+  const file = join(process.env.RUNNER_TEMP || tmpdir(), 'darwin-max-model-spend-usd')
+  writeFileSync(file, `${value}\n`, { mode: 0o600 })
+  return file
+}
+
+function modelBaseUrl(value) {
+  if (typeof value !== 'string' || value.trim() === '') return ''
+  try {
+    const parsed = new URL(value.trim())
+    const loopback = ['localhost', '127.0.0.1'].includes(parsed.hostname)
+    if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && loopback)) return ''
+    return parsed.toString().replace(/\/+$/u, '')
+  } catch {
+    return ''
+  }
+}
+
 const outputs = {
   'run-id': credentials.run.id,
   'run-token': credentials.token,
   'model-key': credentials.model?.apiKey ?? '',
   // Which engine input the key goes to: openrouter-api-key or anthropic-api-key.
   'model-provider': credentials.model?.provider ?? '',
-  // The engine's own cap on this run's model spend (absent from an older Darwin: the engine's default).
-  'max-model-spend-usd': credentials.settings.maxModelSpendUsd === undefined ? '' : String(credentials.settings.maxModelSpendUsd),
+  // Optional proxy base URL (e.g. Darwin's capped Anthropic proxy); empty uses the provider's default URL.
+  'model-base-url': modelBaseUrl(credentials.model?.baseUrl),
+  // Where the engine's own cap on this run's model spend is (modelSpendCapFile); empty: the engine's default.
+  'max-model-spend-usd-file': modelSpendCapFile(credentials.settings.maxModelSpendUsd),
   'github-token': credentials.github?.token ?? '',
   // The login that token publishes as, a GitHub App's `<slug>[bot]` (not secret): at the cap on open pull requests the
   // publisher supersedes its own stale drafts by it, and the prepare job's CI repair scan knows its own claims by it.

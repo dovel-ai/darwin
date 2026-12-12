@@ -248,10 +248,12 @@ jobs:
         uses: ./dovel-product/dovel-flow
         env:
           DOVEL_PRODUCT_SHA: ${{ steps.credentials.outputs.engine-commit }}
+          DARWIN_ANTHROPIC_BASE_URL: ${{ steps.credentials.outputs.model-provider == 'anthropic' && steps.credentials.outputs.model-base-url || '' }}
         with:
           openrouter-api-key: ${{ steps.credentials.outputs.model-provider == 'openrouter' && steps.credentials.outputs.model-key || '' }}
           anthropic-api-key: ${{ steps.credentials.outputs.model-provider == 'anthropic' && steps.credentials.outputs.model-key || '' }}
-          max-model-spend-usd: ${{ steps.credentials.outputs.max-model-spend-usd }}
+          # A file's path, never the amount: GitHub prints this step's inputs in the job log, and model spend is not shown.
+          max-model-spend-usd-file: ${{ steps.credentials.outputs.max-model-spend-usd-file }}
           # No GitHub token to publish with: publication is the publish job's.
           github-token: ''
           # This job's own read-only token, for act's runs of the repository's CI jobs alone (setup actions read GitHub's
@@ -316,6 +318,22 @@ jobs:
           path: ${{ runner.temp }}/dovel-handoff
           if-no-files-found: ignore
           retention-days: 7
+      # The run's evidence (its patches, receipts with the commands' output, review rounds, log, every document in full)
+      # stays here, in this repository's own Actions artifacts and their retention: Darwin keeps none of the repository's
+      # code, only each file's path, size and SHA-256, and serves the file from this artifact when a member asks for it.
+      - name: Keep the run's evidence in this repository
+        if: always() && steps.credentials.outcome == 'success'
+        env:
+          DOVEL_OUTPUT: ${{ steps.flow.outputs.output-directory }}
+        run: node darwin-workflow/report.mjs stage run "${DOVEL_OUTPUT:-$RUNNER_TEMP/dovel-output}" "$RUNNER_TEMP/darwin-evidence-run"
+      - if: always() && steps.credentials.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: darwin-evidence-run
+          path: ${{ runner.temp }}/darwin-evidence-run
+          if-no-files-found: ignore
+          retention-days: 90
+          overwrite: true
       - name: Report to Darwin
         if: always() && steps.credentials.outcome == 'success'
         env:
@@ -425,6 +443,7 @@ jobs:
         env:
           DOVEL_INPUT_OPENROUTER: ${{ steps.credentials.outputs.model-provider == 'openrouter' && steps.credentials.outputs.model-key || '' }}
           DOVEL_INPUT_ANTHROPIC: ${{ steps.credentials.outputs.model-provider == 'anthropic' && steps.credentials.outputs.model-key || '' }}
+          DARWIN_ANTHROPIC_BASE_URL: ${{ steps.credentials.outputs.model-provider == 'anthropic' && steps.credentials.outputs.model-base-url || '' }}
           DOVEL_INPUT_GITHUB: ${{ steps.credentials.outputs.github-token }}
           DOVEL_CI_GATE: ${{ needs.run.outputs.ci-gate }}
           DOVEL_MAX_CANDIDATES: ${{ steps.credentials.outputs.max-candidates }}
@@ -506,6 +525,18 @@ jobs:
           node --import ./packages/part-a/node_modules/tsx/dist/loader.mjs scripts/repository-memory-sync.mjs push \
             --owner "${GITHUB_REPOSITORY%%/*}" --name "${GITHUB_REPOSITORY#*/}" --run-output "$RUNNER_TEMP/dovel-handoff" \
             ${memory[@]+"${memory[@]}"} --control-plane-url "$DARWIN_API" || echo "::warning::the repository's memory was not stored"
+      # The publication's evidence (its log and results in full) stays here as the run job's does.
+      - name: Keep the publication's evidence in this repository
+        if: always() && steps.credentials.outcome == 'success'
+        run: node darwin-workflow/report.mjs stage publish "$RUNNER_TEMP/dovel-published" "$RUNNER_TEMP/darwin-evidence-publish"
+      - if: always() && steps.credentials.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: darwin-evidence-publish
+          path: ${{ runner.temp }}/darwin-evidence-publish
+          if-no-files-found: ignore
+          retention-days: 90
+          overwrite: true
       - name: Report to Darwin
         if: always() && steps.credentials.outcome == 'success'
         env:
